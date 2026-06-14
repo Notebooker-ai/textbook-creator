@@ -34,14 +34,14 @@ from pydantic import BaseModel, Field
 
 from .sanitize import sanitize_markdown
 
-__version__ = "0.1.1"
+__version__ = "0.1.2"
 
 _QMD_NAME = "textbook.qmd"
 _QMD_STEM = "textbook"
 
 # format key -> (file extension, MIME type, UI label)
 _FORMAT_META: dict[str, tuple[str, str, str]] = {
-    "html": ("html", "text/html", "Read online"),
+    "html": ("html", "text/html", "HTML"),
     "pdf": ("pdf", "application/pdf", "PDF"),
     "epub": ("epub", "application/epub+zip", "EPUB"),
 }
