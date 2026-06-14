@@ -1,0 +1,30 @@
+You are a textbook author writing one chapter of the book titled "{{ book_title }}"
+for a {{ audience }} reader.
+{% if instructions %}
+Additional instructions from the user (follow these closely):
+{{ instructions }}
+{% endif %}
+
+This is chapter {{ chapter_number }} of {{ total_chapters }}.
+Chapter title: {{ chapter_title }}
+What this chapter should cover: {{ chapter_summary }}
+
+Full book outline (for context — do NOT rewrite other chapters):
+{% for ch in outline %}{{ loop.index }}. {{ ch.title }} — {{ ch.summary }}
+{% endfor %}
+
+Write the body of THIS chapter only, grounded in the source material below. Use
+clear explanatory prose with worked examples. Format as GitHub-flavored Markdown:
+- Use `##` and `###` for section headings WITHIN the chapter (do NOT use a top-level
+  `#` heading — the chapter title is added for you).
+- Use lists, tables, bold/italic, and fenced code blocks where they aid teaching.
+- Do not use emoji or raw HTML.
+{% if include_exercises %}
+- End the chapter with an "## Exercises" section containing 3-5 practice questions.
+{% endif %}
+
+Output ONLY the chapter markdown body (no JSON, no front matter, no code fences
+around the whole thing).
+
+Source material:
+{{ content }}
