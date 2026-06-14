@@ -34,7 +34,7 @@ from pydantic import BaseModel, Field
 
 from .sanitize import sanitize_markdown
 
-__version__ = "0.1.0"
+__version__ = "0.1.1"
 
 _QMD_NAME = "textbook.qmd"
 _QMD_STEM = "textbook"
@@ -125,7 +125,7 @@ class TextbookCreator(BaseCreator):
     def manifest(self) -> CreatorManifest:
         return self.build_manifest(
             key="textbooks",
-            name="Textbook",
+            name="Textbooks",
             version=__version__,
             description="LLM-written textbook rendered to HTML, PDF, and EPUB via Quarto.",
             sdk_compat=">=0.2,<1",
