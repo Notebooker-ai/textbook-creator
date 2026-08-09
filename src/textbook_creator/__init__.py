@@ -139,6 +139,10 @@ class TextbookCreator(BaseCreator):
                 )
             ],
             icon="book-open",
+            suggestion_hint=(
+                "the chapter progression, the depth to aim for, and which topics need "
+                "worked examples or exercises"
+            ),
         )
 
     async def generate(self, request: CreationRequest) -> CreationResult:
