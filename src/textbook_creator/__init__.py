@@ -7,6 +7,9 @@ assembled into a single ``.qmd`` and handed to the ``quarto`` CLI. PDF uses the
 ``tectonic`` engine (a small, self-contained LaTeX toolchain) so no full TeX Live
 install is needed. The HTML uses ``embed-resources`` so it is a single file the host
 can serve/view inline.
+
+The assembled ``.qmd`` is attached to the result as a ``source`` file so the host
+can let users edit it and re-render (``render``) without another LLM pass.
 """
 
 from __future__ import annotations
@@ -28,13 +31,14 @@ from open_notebook_creator_sdk import (
     CreationResult,
     CreatorManifest,
     ModelRoleSpec,
+    RenderRequest,
 )
 from open_notebook_creator_sdk.schemas import TextbookV1
 from pydantic import BaseModel, Field
 
 from .sanitize import sanitize_markdown
 
-__version__ = "0.1.2"
+__version__ = "0.2.0"
 
 _QMD_NAME = "textbook.qmd"
 _QMD_STEM = "textbook"
@@ -118,6 +122,57 @@ async def _quarto_render(output_dir: Path, fmt: str) -> None:
         raise RuntimeError(detail[-2000:] or f"quarto exited {proc.returncode}")
 
 
+async def _render_formats(
+    output_dir: Path, formats: list[str]
+) -> tuple[list[CreationFile], list[str], list[CreationError], list[str]]:
+    """Render ``textbook.qmd`` (already in ``output_dir``) to each requested format.
+
+    Best-effort: one format failing is non-fatal; a missing ``quarto`` binary
+    aborts the loop. Returns ``(files, warnings, errors, rendered_formats)`` with
+    the HTML output (the inline-viewable file) sorted first.
+    """
+    files: list[CreationFile] = []
+    warnings: list[str] = []
+    errors: list[CreationError] = []
+    rendered: list[str] = []
+    for fmt in formats:
+        ext, content_type, label = _FORMAT_META[fmt]
+        out_name = f"{_QMD_STEM}.{ext}"
+        try:
+            await _quarto_render(output_dir, fmt)
+            if not (output_dir / out_name).exists():
+                raise RuntimeError("quarto reported success but produced no output file")
+            files.append(
+                CreationFile(filename=out_name, content_type=content_type, path=out_name, label=label)
+            )
+            rendered.append(fmt)
+        except FileNotFoundError:
+            logger.error("textbook: 'quarto' binary not found on PATH")
+            errors.append(CreationError(phase="render", message="quarto not installed"))
+            warnings.append("Quarto is not installed on the server; cannot render the textbook.")
+            break
+        except Exception as e:  # noqa: BLE001 - one format failing is non-fatal
+            logger.warning(f"textbook: {fmt} render failed: {e}")
+            warnings.append(f"{label} export failed.")
+            errors.append(CreationError(phase="render", message=f"{fmt}: {e}"))
+
+    # HTML (the inline-viewable file) first, then the rest.
+    files.sort(key=lambda f: 0 if f.content_type == "text/html" else 1)
+    return files, warnings, errors, rendered
+
+
+def _source_file() -> CreationFile:
+    """The ``.qmd`` as a ``role="source"`` file: the host shows it in its source
+    editor and hands the edited text back through :meth:`TextbookCreator.render`."""
+    return CreationFile(
+        filename=_QMD_NAME,
+        content_type="text/markdown",
+        path=_QMD_NAME,
+        role="source",
+        label="Source",
+    )
+
+
 class TextbookCreator(BaseCreator):
     config_model: ClassVar[type] = TextbookConfig
 
@@ -139,6 +194,7 @@ class TextbookCreator(BaseCreator):
                 )
             ],
             icon="book-open",
+            editable_source=True,
             suggestion_hint=(
                 "the chapter progression, the depth to aim for, and which topics need "
                 "worked examples or exercises"
@@ -237,36 +293,7 @@ class TextbookCreator(BaseCreator):
         (output_dir / _QMD_NAME).write_text("\n".join(parts), encoding="utf-8")
 
         # 4. Render each requested format (best-effort: one failure -> PARTIAL).
-        files: list[CreationFile] = []
-        warnings: list[str] = []
-        errors: list[CreationError] = []
-        rendered: list[str] = []
-        for fmt in cfg.formats:
-            ext, content_type, label = _FORMAT_META[fmt]
-            out_name = f"{_QMD_STEM}.{ext}"
-            try:
-                await _quarto_render(output_dir, fmt)
-                if not (output_dir / out_name).exists():
-                    raise RuntimeError("quarto reported success but produced no output file")
-                files.append(
-                    CreationFile(
-                        filename=out_name,
-                        content_type=content_type,
-                        path=out_name,
-                        label=label,
-                    )
-                )
-                rendered.append(fmt)
-            except FileNotFoundError:
-                logger.error("textbook: 'quarto' binary not found on PATH")
-                errors.append(CreationError(phase="render", message="quarto not installed"))
-                warnings.append("Quarto is not installed on the server; cannot render the textbook.")
-                break
-            except Exception as e:  # noqa: BLE001 - one format failing is non-fatal
-                logger.warning(f"textbook: {fmt} render failed: {e}")
-                warnings.append(f"{label} export failed.")
-                errors.append(CreationError(phase="render", message=f"{fmt}: {e}"))
-
+        files, warnings, errors, rendered = await _render_formats(output_dir, cfg.formats)
         if not rendered:
             return CreationResult(
                 status="FAILURE",
@@ -277,8 +304,8 @@ class TextbookCreator(BaseCreator):
                 user_message="The textbook could not be rendered to any format.",
             )
 
-        # HTML (the inline-viewable file) first, then the rest.
-        files.sort(key=lambda f: 0 if f.content_type == "text/html" else 1)
+        # Outputs first (HTML leading), then the editable source for the host's editor.
+        files.append(_source_file())
 
         data = TextbookV1(
             title=book_title,
@@ -287,6 +314,62 @@ class TextbookCreator(BaseCreator):
             formats=rendered,
         ).model_dump()
 
+        return CreationResult(
+            status="PARTIAL" if errors else "SUCCESS",
+            schema_id="textbook.v1",
+            data=data,
+            files=files,
+            warnings=warnings,
+            errors=errors,
+        )
+
+    async def render(self, request: RenderRequest) -> CreationResult:
+        """Re-render the (possibly user-edited) ``textbook.qmd``. Deterministic: no LLM."""
+        cfg = TextbookConfig.model_validate(request.config)
+        output_dir = Path(request.output_dir)
+
+        # The host already restored every source/asset into output_dir; write the
+        # sources again anyway so render() is self-contained given only the request.
+        for doc in request.sources:
+            target = output_dir / doc.filename
+            if not target.resolve().is_relative_to(output_dir.resolve()):
+                return CreationResult(
+                    status="FAILURE",
+                    schema_id="textbook.v1",
+                    data=request.data,
+                    errors=[
+                        CreationError(
+                            phase="render", message=f"source path escapes output_dir: {doc.filename}"
+                        )
+                    ],
+                    user_message="The textbook source could not be written.",
+                )
+            target.write_text(doc.content, encoding="utf-8")
+        if not any(doc.filename == _QMD_NAME for doc in request.sources):
+            return CreationResult(
+                status="FAILURE",
+                schema_id="textbook.v1",
+                data=request.data,
+                errors=[CreationError(phase="render", message=f"missing source file {_QMD_NAME}")],
+                user_message="The textbook source is missing; nothing to render.",
+            )
+
+        files, warnings, errors, rendered = await _render_formats(output_dir, cfg.formats)
+        if not rendered:
+            return CreationResult(
+                status="FAILURE",
+                schema_id="textbook.v1",
+                data=request.data,
+                warnings=warnings,
+                errors=errors or [CreationError(phase="render", message="no formats rendered")],
+                user_message="The textbook could not be rendered to any format.",
+            )
+
+        # Carry forward what the source does not encode (title, chapters) and
+        # replace what this render decided. Validating against the schema makes a
+        # stale/garbage previous ``data`` fail loudly instead of being persisted.
+        data = TextbookV1.model_validate({**request.data, "formats": rendered}).model_dump()
+        files.append(_source_file())
         return CreationResult(
             status="PARTIAL" if errors else "SUCCESS",
             schema_id="textbook.v1",
